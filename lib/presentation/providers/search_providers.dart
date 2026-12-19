@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../data/datasources/lecturer_directory.dart';
 import '../../data/datasources/plan_directory.dart';
+import '../../data/datasources/room_finder.dart';
 import '../../domain/entities/schedule_entry.dart';
 import 'providers.dart';
 
@@ -16,6 +17,12 @@ final planDirectoryProvider = Provider((ref) {
     ref.watch(authServiceProvider),
   );
 });
+
+final roomFinderProvider =
+    Provider.autoDispose((ref) => RoomFinder(ref.watch(planDirectoryProvider)));
+
+final roomBuildingsProvider = FutureProvider.autoDispose(
+    (ref) => ref.watch(roomFinderProvider).buildings());
 
 final planCatalogueProvider = StreamProvider.autoDispose
     .family<PlanDirectoryPage, (PlanKind, Uri?)>((ref, key) async* {

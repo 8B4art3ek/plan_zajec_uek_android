@@ -112,31 +112,44 @@ class PlanDirectory {
     final targets = <String, PlanTarget>{};
     final categories = <Uri, String>{};
     final type = kind == PlanKind.lecturer ? 'N' : 'S';
-    for (final anchor in document.querySelectorAll('a[href]')) {
+    final embeddedLink =
+        RegExp(r'''['"]((?:https?://|/|\./|index\.php\?|\?)[^'"]+)['"]''');
+    for (final anchor in document.querySelectorAll(
+        kind == PlanKind.room ? 'a[href], [onclick]' : 'a[href]')) {
       final label = anchor.text.replaceAll(RegExp(r'\s+'), ' ').trim();
       if (label.isEmpty) continue;
-      try {
-        final uri = page.resolve(anchor.attributes['href']!);
-        if (uri.scheme != 'https' ||
-            uri.host != base.host ||
-            uri.port != 443 ||
-            uri.userInfo.isNotEmpty ||
-            uri.path != base.path ||
-            uri.queryParameters['typ'] != type) {
+      final href = anchor.attributes['href'] ?? '';
+      final links = [
+        href,
+        if (kind == PlanKind.room)
+          for (final attr in [href, anchor.attributes['onclick'] ?? ''])
+            ...embeddedLink.allMatches(attr).map((match) => match[1]!),
+      ];
+      for (final link in links) {
+        if (link.isEmpty || link.startsWith('#')) continue;
+        try {
+          final uri = page.resolve(link);
+          if (uri.scheme != 'https' ||
+              uri.host != base.host ||
+              uri.port != 443 ||
+              uri.userInfo.isNotEmpty ||
+              uri.path != base.path ||
+              uri.queryParameters['typ']?.toUpperCase() != type) {
+            continue;
+          }
+          final id = uri.queryParameters['id'];
+          if (id != null && id.isNotEmpty) {
+            final target = PlanTarget(
+                name: label, uri: uri.replace(fragment: ''), kind: kind);
+            targets.putIfAbsent(target.key, () => target);
+          } else {
+            categories[uri.replace(fragment: '')] = label;
+          }
+        } on FormatException {
+          continue;
+        } on ArgumentError {
           continue;
         }
-        final id = uri.queryParameters['id'];
-        if (id != null && id.isNotEmpty) {
-          final target = PlanTarget(
-              name: label, uri: uri.replace(fragment: ''), kind: kind);
-          targets.putIfAbsent(target.key, () => target);
-        } else {
-          categories[uri.replace(fragment: '')] = label;
-        }
-      } on FormatException {
-        continue;
-      } on ArgumentError {
-        continue;
       }
     }
     return PlanDirectoryPage(targets.values.toList(), categories);

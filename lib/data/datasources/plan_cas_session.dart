@@ -123,6 +123,15 @@ class PlanCasSession {
           html.parse(utf8.decode(response.bodyBytes, allowMalformed: true));
       final passwordInput = document.querySelector('input[type="password"]');
       if (uri.host == planHost) {
+        final requested = target.queryParameters;
+        if (requested['typ'] == 'S' &&
+            requested.containsKey('id') &&
+            requested.containsKey('okres') &&
+            ['typ', 'id', 'okres']
+                .any((key) => uri.queryParameters[key] != requested[key])) {
+          throw const FormatException(
+              'UEK zwrócił plan innej sali lub okresu.');
+        }
         final title =
             (document.querySelector('title')?.text ?? '').toLowerCase();
         if (passwordInput != null ||

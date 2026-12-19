@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:plan_zajec_uek/core/theme/app_theme.dart';
 import 'package:plan_zajec_uek/domain/entities/schedule_entry.dart';
 import 'package:plan_zajec_uek/presentation/widgets/class_card.dart';
+import 'package:plan_zajec_uek/presentation/widgets/schedule_entry_details_sheet.dart';
 
 ScheduleEntry _entry(String id, String start, String end,
         {bool moved = false}) =>
@@ -26,6 +27,80 @@ ScheduleEntry _entry(String id, String start, String end,
     );
 
 void main() {
+  testWidgets('same-day move shows new hours and the original UEK note on tap',
+      (tester) async {
+    const note = 'zmiana godziny na 15:00-16:30';
+    final old = _entry('1', '08:00', '09:30');
+    final entry = old.copyWith(
+      isMoved: true,
+      newDate: old.date,
+      newStartTime: '15:00',
+      newEndTime: '16:30',
+      moveNote: note,
+    );
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: Builder(
+            builder: (context) => ClassCard(
+                  entry: entry,
+                  onTap: () => showScheduleEntryDetailsSheet(
+                      context: context, entry: entry),
+                )),
+      ),
+    ));
+    expect(tester.widget<Text>(find.text('08:00 - 09:30')).style?.decoration,
+        TextDecoration.lineThrough);
+    expect(find.text('Nowa godzina: 15:00-16:30'), findsOneWidget);
+    await tester.tap(find.byType(ClassCard));
+    await tester.pumpAndSettle();
+    expect(find.text('Pierwotny termin'), findsOneWidget);
+    expect(find.text('17.10.2026 15:00 - 16:30'), findsOneWidget);
+    expect(find.text(note), findsOneWidget);
+  });
+
+  testWidgets('compact card keeps the entire new time on one line',
+      (tester) async {
+    final old = _entry('1', '08:00', '09:30');
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: SizedBox(
+          width: 148,
+          child: ClassCard(
+            compact: true,
+            margin: EdgeInsets.zero,
+            entry: old.copyWith(
+              isMoved: true,
+              newDate: old.date,
+              newStartTime: '15:00',
+              newEndTime: '16:30',
+            ),
+          ),
+        ),
+      ),
+    ));
+    final label = find.text('Nowa godzina: 15:00-16:30');
+    expect(tester.widget<Text>(label).maxLines, 1);
+    expect(
+        tester
+            .getRect(find.byType(ClassCard))
+            .contains(tester.getBottomRight(label)),
+        isTrue);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('shows the UEK note when the target is unknown', (tester) async {
+    const note = 'Termin do ustalenia';
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: ClassCard(
+          entry: _entry('1', '08:00', '09:30')
+              .copyWith(isMoved: true, moveNote: note),
+        ),
+      ),
+    ));
+    expect(find.text(note), findsOneWidget);
+  });
+
   for (final scale in [1.0, 1.5, 2.0]) {
     testWidgets('full and half cards fit at text scale $scale', (tester) async {
       await tester.binding.setSurfaceSize(const Size(360, 800));

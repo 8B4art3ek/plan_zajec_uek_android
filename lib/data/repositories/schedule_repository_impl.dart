@@ -320,6 +320,7 @@ class ScheduleRepository {
       e.newDate?.toIso8601String() ?? '',
       e.newStartTime ?? '',
       e.newEndTime ?? '',
+      e.moveNote ?? '',
     ].join('\u001f');
   }
 

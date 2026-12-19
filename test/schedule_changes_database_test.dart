@@ -52,17 +52,61 @@ void main() {
   });
 
   test(
+      'a background plan write leaves the committed plan and settings readable',
+      () async {
+    final ui = await foreground.database;
+    // On Android the sqflite manifest flag enables WAL at open time.
+    await ui.rawQuery('PRAGMA journal_mode = WAL');
+    await foreground.setSetting('plan_period', '3');
+    await foreground.saveScheduleEntries([_entry('A')], '1');
+    final worker = await background.database;
+    expect((await worker.rawQuery('PRAGMA busy_timeout')).single.values.single,
+        3000);
+    await worker.transaction((txn) async {
+      await txn.update('schedule_entries', {'room': 'B'});
+      expect(await foreground.getSetting('plan_period'), '3');
+      expect((await foreground.getEntriesForGroup('1')).single.room, 'A');
+    }, exclusive: true);
+    expect((await foreground.getEntriesForGroup('1')).single.room, 'B');
+  });
+
+  test(
       'v3 migration preserves groups and schedule and creates pending-change storage',
       () async {
     await foreground.saveScheduleEntries([_entry('A')], '1');
     final old = await foreground.database;
+    await old.execute('ALTER TABLE schedule_entries DROP COLUMN move_note');
     await old.execute('DROP TABLE schedule_changes');
     await old.setVersion(3);
     await foreground.close();
     expect((await foreground.getAllGroups()).single.groupId, '1');
     expect((await foreground.getEntriesForGroup('1')).single.room, 'A');
     expect(await foreground.getPendingScheduleChanges(), isEmpty);
-    expect(await (await foreground.database).getVersion(), 4);
+    expect(await (await foreground.database).getVersion(), 5);
+  });
+
+  test('v4 upgrade keeps the schedule and stores move notes offline', () async {
+    await foreground.saveScheduleEntries([_entry('A')], '1');
+    final old = await foreground.database;
+    await old.execute('ALTER TABLE schedule_entries DROP COLUMN move_note');
+    await old.setVersion(4);
+    await foreground.close();
+    final entry = (await foreground.getEntriesForGroup('1')).single;
+    expect(entry.moveNote, isNull);
+    const note = 'zmiana godziny na 15:00-16:30';
+    await foreground.saveScheduleEntries([
+      entry.copyWith(
+          isMoved: true,
+          moveNote: note,
+          newDate: _date,
+          newStartTime: '15:00',
+          newEndTime: '16:30')
+    ], '1');
+    await foreground.close();
+    final saved = (await foreground.getEntriesForDate(_date)).single;
+    expect(saved.moveNote, note);
+    expect(saved.newStartTime, '15:00');
+    expect(saved.newEndTime, '16:30');
   });
 
   test(

@@ -23,6 +23,7 @@ class ScheduleEntry {
   final DateTime? newDate;
   final String? newStartTime;
   final String? newEndTime;
+  final String? moveNote;
 
   const ScheduleEntry({
     required this.id,
@@ -45,6 +46,7 @@ class ScheduleEntry {
     this.newDate,
     this.newStartTime,
     this.newEndTime,
+    this.moveNote,
   });
 
   bool get isReservation => classType.toLowerCase().contains('rezerwacja');
@@ -70,6 +72,7 @@ class ScheduleEntry {
     DateTime? newDate,
     String? newStartTime,
     String? newEndTime,
+    String? moveNote,
   }) {
     return ScheduleEntry(
       id: id ?? this.id,
@@ -92,6 +95,7 @@ class ScheduleEntry {
       newDate: newDate ?? this.newDate,
       newStartTime: newStartTime ?? this.newStartTime,
       newEndTime: newEndTime ?? this.newEndTime,
+      moveNote: moveNote ?? this.moveNote,
     );
   }
 

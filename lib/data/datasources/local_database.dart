@@ -1,5 +1,7 @@
 // lib/data/datasources/local_database.dart
 
+import 'dart:io';
+
 import 'package:sqflite/sqflite.dart';
 import 'package:path/path.dart' as path;
 import '../../domain/entities/group.dart';
@@ -15,7 +17,7 @@ class LocalDatabase {
   Future<Database>? _database;
   Future<void>? _closing;
   static const _dbName = 'plan_zajec.db';
-  static const _dbVersion = 4;
+  static const _dbVersion = 5;
 
   Future<Database> get database async {
     while (true) {
@@ -39,6 +41,14 @@ class LocalDatabase {
   }
 
   Future<Database> _initDatabase() async {
+    if (_factory == null && Platform.isAndroid) {
+      // Both engines use the same native sqflite pool. A second connection
+      // waiting for SQLite must not block the first one's COMMIT. Configure
+      // the same pool size before either engine opens its first connection.
+      // sqflite 2.4 exposes the Android worker count only via this API.
+      // ignore: deprecated_member_use
+      await Sqflite.devSetOptions(SqfliteOptions()..androidThreadCount = 2);
+    }
     final factory = _factory ?? databaseFactory;
     final dbPath = await factory.getDatabasesPath();
     final dbFile = path.join(dbPath, _dbName);
@@ -49,6 +59,10 @@ class LocalDatabase {
         version: _dbVersion,
         // The background engine must not close the foreground engine's handle.
         singleInstance: false,
+        onConfigure: (db) async {
+          // Bound lock waits even if an earlier worker was interrupted.
+          await db.rawQuery('PRAGMA busy_timeout = 3000');
+        },
         onCreate: _onCreate,
         onUpgrade: _onUpgrade,
       ),
@@ -87,7 +101,8 @@ class LocalDatabase {
         original_end_time TEXT,
         new_date TEXT,
         new_start_time TEXT,
-        new_end_time TEXT
+        new_end_time TEXT,
+        move_note TEXT
       )
     ''');
 
@@ -123,6 +138,10 @@ class LocalDatabase {
   }
 
   Future<void> _onUpgrade(Database db, int oldVersion, int newVersion) async {
+    if (oldVersion < 5) {
+      await db
+          .execute('ALTER TABLE schedule_entries ADD COLUMN move_note TEXT');
+    }
     if (oldVersion < 4) await _createScheduleChanges(db);
     if (oldVersion < 2) {
       await db.execute('''
@@ -311,6 +330,7 @@ class LocalDatabase {
         'new_date': e.newDate != null ? _formatDate(e.newDate!) : null,
         'new_start_time': e.newStartTime,
         'new_end_time': e.newEndTime,
+        'move_note': e.moveNote,
       };
 
   ScheduleEntry _entryFromMap(Map<String, dynamic> m) => ScheduleEntry(
@@ -337,6 +357,7 @@ class LocalDatabase {
             : null,
         newStartTime: m['new_start_time'] as String?,
         newEndTime: m['new_end_time'] as String?,
+        moveNote: m['move_note'] as String?,
       );
 
   // ========== USER EVENTS ==========

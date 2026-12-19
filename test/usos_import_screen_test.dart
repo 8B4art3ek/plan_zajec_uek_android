@@ -45,6 +45,24 @@ class _Repo extends ScheduleRepository {
   late Completer<UsosImportResult> resolution = Completer<UsosImportResult>();
   int calls = 0;
   final scans = <UsosImportData>[];
+  Future<int>? periodRead;
+  int? savedPeriod;
+  final imported = <ResolvedUsosGroup>[];
+
+  @override
+  Future<int> getPlanPeriod() => periodRead ?? Future.value(3);
+
+  @override
+  Future<void> setPlanPeriod(int period) async {
+    savedPeriod = period;
+  }
+
+  @override
+  Future<UsosImportResult> importResolvedUsosGroups(
+      List<ResolvedUsosGroup> groups) async {
+    imported.addAll(groups);
+    return _result;
+  }
 
   @override
   Future<UsosImportResult> resolveUsosGroups(UsosImportData data) {
@@ -160,7 +178,11 @@ void main() {
         authServiceProvider.overrideWithValue(_Auth()),
         scheduleRepositoryProvider.overrideWithValue(repo),
       ],
-      child: MaterialApp(home: UsosImportScreen()),
+      child: MaterialApp(
+        home: const Scaffold(body: Text('Plan')),
+        initialRoute: '/import',
+        routes: {'/import': (_) => UsosImportScreen()},
+      ),
     ));
     await tester.pumpAndSettle();
   }
@@ -171,6 +193,63 @@ void main() {
       await tester.pumpAndSettle();
     }
   }
+
+  testWidgets(
+      'a blocked period read allows retry and a single confirmed import',
+      (tester) async {
+    await open(tester);
+    repo.resolution.complete(_result);
+    await scan(tester);
+    final blocked = Completer<int>();
+    repo.periodRead = blocked.future;
+    final add = find.text('Dodaj wybrane (1)');
+    await tester.ensureVisible(add);
+    await tester.tap(add);
+    await tester.pump();
+    expect(tester.widget<ElevatedButton>(find.byType(ElevatedButton)).onPressed,
+        isNull);
+    await tester.pump(const Duration(seconds: 6));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Odczyt ustawień planu'), findsOneWidget);
+    blocked.complete(1);
+    await tester.pumpAndSettle();
+    expect(find.text('Okres planu'), findsNothing);
+    repo.periodRead = null;
+    await tester.ensureVisible(add);
+    await tester.tap(add);
+    // The disabled import button animates behind the modal.
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.tap(find.text('Okres 4'));
+    await tester.pump();
+    await tester.tap(find.text('Dodaj grupy'));
+    await tester.pumpAndSettle();
+    expect(repo.savedPeriod, 4);
+    expect(repo.imported.single.scheduleId, '123');
+    expect(repo.calls, 1);
+    expect(find.text('Plan'), findsOneWidget);
+  });
+
+  testWidgets('a database error keeps the selected groups and enables retry',
+      (tester) async {
+    await open(tester);
+    repo.resolution.complete(_result);
+    await scan(tester);
+    final period = Completer<int>();
+    repo.periodRead = period.future;
+    final add = find.text('Dodaj wybrane (1)');
+    await tester.ensureVisible(add);
+    await tester.tap(add);
+    await tester.pump();
+    period.completeError(StateError('SQLITE_BUSY'));
+    await tester.pumpAndSettle();
+    expect(
+        find.textContaining('Nie udało się dokończyć importu'), findsOneWidget);
+    expect(tester.widget<ElevatedButton>(find.byType(ElevatedButton)).onPressed,
+        isNotNull);
+    expect(repo.imported, isEmpty);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('shows main-frame failures but ignores subresource errors',
       (tester) async {
