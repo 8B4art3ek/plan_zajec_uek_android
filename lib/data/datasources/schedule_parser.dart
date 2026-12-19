@@ -79,7 +79,6 @@ class ScheduleParser {
         final movedEntry = _parseMovedClass(
           rows,
           rowIndex,
-          cells,
           termDate,
           dayTime,
           subject,
@@ -162,7 +161,6 @@ class ScheduleParser {
   _MovedClassResult? _parseMovedClass(
     List<dom.Element> rows,
     int rowIndex,
-    List<dom.Element> cells,
     String termDate,
     String dayTime,
     String subject,
@@ -175,30 +173,37 @@ class ScheduleParser {
     _ParsedTime? parsedTime,
   ) {
     int rowsConsumed = 1;
-    final moveTextParts = <String>[classType, room, subject, dayTime];
+    final notes = <String>[];
 
     // UEK sometimes puts the new date in a small annotation row after the
     // moved class. Do not use the next full schedule row as the new date/time:
     // it can be a different class with a similar subject.
     for (int i = rowIndex + 1; i < rows.length && i <= rowIndex + 3; i++) {
       final nextCells = rows[i].querySelectorAll('td');
-      if (nextCells.length >= 6) break;
+      if (nextCells.isEmpty || nextCells.length >= 6) break;
 
-      final text = _normalizeText(rows[i].text);
+      final text = _normalizeText(nextCells.map((cell) => cell.text).join(' '));
       if (text.isEmpty) {
         rowsConsumed = i - rowIndex + 1;
         continue;
       }
 
-      moveTextParts.add(text);
+      notes.add(text);
       rowsConsumed = i - rowIndex + 1;
       if (!_looksLikeMoveAnnotation(text)) break;
     }
 
-    final target = _parseMoveTarget(
-      _normalizeText(moveTextParts.join(' ')),
-      originalDate,
-    );
+    final note = notes.join(' ');
+    // Keep the original time range separate from inline dates. Only look
+    // after "na" for a destination inside the original time column.
+    final inlineMove =
+        RegExp(r'\bna\s+', caseSensitive: false).firstMatch(dayTime);
+    final target = _parseMoveTarget(note, originalDate) ??
+        _parseMoveTarget('$classType $room $subject', originalDate) ??
+        (inlineMove == null
+            ? null
+            : _parseMoveTarget(
+                dayTime.substring(inlineMove.start), originalDate));
 
     final movedEntry = ScheduleEntry(
       id: _generateId(
@@ -221,6 +226,7 @@ class ScheduleParser {
       newDate: target?.date,
       newStartTime: target?.startTime,
       newEndTime: target?.endTime,
+      moveNote: note.isEmpty ? null : note,
     );
 
     return _MovedClassResult(
@@ -241,7 +247,23 @@ class ScheduleParser {
       r'\bna\s+(\d{1,2})[.](\d{1,2})(?:[.](\d{2,4}))?',
       caseSensitive: false,
     ).firstMatch(text);
-    if (dateMatch == null) return null;
+    if (dateMatch == null) {
+      // UEK omits the date for a change of hours on the same day.
+      final hours = RegExp(
+        r'(?:^|\bna\s+)(?:godz[.]?\s*)?'
+        r'([01]?\d|2[0-3]):([0-5]\d)\b'
+        r'(?:\s*[-–—]\s*([01]?\d|2[0-3]):([0-5]\d)\b)?',
+        caseSensitive: false,
+      ).firstMatch(text);
+      if (hours == null) return null;
+      String time(int index) =>
+          '${hours.group(index)!.padLeft(2, '0')}:${hours.group(index + 1)}';
+      return _MoveTarget(
+        date: originalDate,
+        startTime: time(1),
+        endTime: hours.group(3) == null ? null : time(3),
+      );
+    }
 
     final day = int.tryParse(dateMatch.group(1)!);
     final month = int.tryParse(dateMatch.group(2)!);
@@ -258,6 +280,7 @@ class ScheduleParser {
     if (yearText == null && date.isBefore(originalDate)) {
       date = DateTime(year + 1, month, day);
     }
+    if (date.day != day || date.month != month) return null;
 
     final afterDate = text.substring(dateMatch.end);
     final timeMatch = RegExp(
