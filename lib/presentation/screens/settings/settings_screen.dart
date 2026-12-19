@@ -12,6 +12,7 @@ import '../../widgets/app_scroll_view.dart';
 import '../../widgets/failure_view.dart';
 import '../groups/groups_screen.dart';
 import '../search/search_screen.dart';
+import '../search/free_rooms_screen.dart';
 import 'app_updates_screen.dart';
 import 'custom_colors_screen.dart';
 
@@ -67,6 +68,11 @@ class SettingsScreen extends ConsumerWidget {
                     error: (_, __) => 'Nie wczytano filtrów'),
                 onTap: () =>
                     _openSettingsPage(context, const PlanFiltersScreen())),
+            _MenuRow(
+                icon: Icons.door_front_door_outlined,
+                title: 'Wolne sale',
+                onTap: () =>
+                    _openSettingsPage(context, const FreeRoomsScreen())),
             _MenuRow(
                 icon: Icons.meeting_room_outlined,
                 title: 'Plany sal',
@@ -142,6 +148,7 @@ class SettingsScreen extends ConsumerWidget {
                       try {
                         await ref.read(authServiceProvider).clearCredentials();
                         ref.invalidate(remoteDatasourceProvider);
+                        ref.invalidate(isRefreshingProvider);
                         ref.invalidate(credentialsProvider);
                         ref.invalidate(isLoggedInProvider);
                         if (dialogContext.mounted) {
