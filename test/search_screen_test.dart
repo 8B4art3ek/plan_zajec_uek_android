@@ -94,6 +94,24 @@ void main() {
     }
   });
 
+  testWidgets('room results open selected days and can reveal the whole period',
+      (tester) async {
+    int? period;
+    final otherDay = DateTime(_today.year, _today.month, _today.day + 1);
+    await tester.pumpWidget(_app(
+        TargetScheduleScreen(
+            target: _room, initialPeriod: 3, initialDays: {otherDay}),
+        onPeriod: (value) => period = value));
+    await tester.pumpAndSettle();
+    expect(period, 3);
+    expect(find.text(_entry.subject), findsNothing);
+    expect(
+        find.text(DateFormat('dd.MM.yyyy').format(otherDay)), findsOneWidget);
+    await tester.tap(find.byTooltip('Pokaż cały okres'));
+    await tester.pumpAndSettle();
+    expect(find.text(_entry.subject), findsOneWidget);
+  });
+
   testWidgets('filters saved classes without Polish accents and clears search',
       (tester) async {
     await tester.pumpWidget(_app(const SearchScreen()));
