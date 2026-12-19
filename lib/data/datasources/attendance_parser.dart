@@ -116,7 +116,12 @@ class AttendanceRecord {
   final String status;
   final String? semesterCode;
 
-  bool get isRegistered => status.toLowerCase().contains('zarejestrowano');
+  bool get isAbsent => RegExp(
+          r'brak obecno|nieobecn|nie obecny|nie zarejestrowano|niezarejestrowano')
+      .hasMatch(status.toLowerCase());
+  bool get isRegistered =>
+      !isAbsent &&
+      RegExp(r'zarejestrowano|^obecn').hasMatch(status.toLowerCase().trim());
 
   factory AttendanceRecord.fromRow(List<String> headers, List<String> row) {
     final subject = _valueFor(headers, row, ['identyfikator', 'przedmiot']);
