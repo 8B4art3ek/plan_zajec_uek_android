@@ -16,6 +16,7 @@ import '../../widgets/app_scroll_view.dart';
 import '../../widgets/class_card.dart';
 import '../../widgets/event_editor_sheet.dart';
 import '../../widgets/schedule_entry_details_sheet.dart';
+import 'free_rooms_screen.dart';
 
 Future<void> _openLink(BuildContext context, Uri uri) async {
   try {
@@ -66,6 +67,13 @@ class _SearchScreenState extends State<SearchScreen> {
         child: Scaffold(
           appBar: AppBar(
               title: const Text('Wyszukaj'),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(context).push(MaterialPageRoute(
+                      builder: (_) => const FreeRoomsScreen())),
+                  child: const Text('Wolne sale'),
+                ),
+              ],
               bottom: const TabBar(isScrollable: true, tabs: [
                 Tab(text: 'Zapisane zajęcia'),
                 Tab(text: 'Wykładowcy'),
@@ -199,8 +207,14 @@ class _Catalogue extends ConsumerWidget {
 }
 
 class TargetScheduleScreen extends ConsumerStatefulWidget {
-  const TargetScheduleScreen({super.key, required this.target});
+  const TargetScheduleScreen(
+      {super.key,
+      required this.target,
+      this.initialPeriod = 1,
+      this.initialDays = const {}});
   final PlanTarget target;
+  final int initialPeriod;
+  final Set<DateTime> initialDays;
   @override
   ConsumerState<TargetScheduleScreen> createState() =>
       _TargetScheduleScreenState();
@@ -208,7 +222,8 @@ class TargetScheduleScreen extends ConsumerStatefulWidget {
 
 class _TargetScheduleScreenState extends ConsumerState<TargetScheduleScreen> {
   String _query = '';
-  int _period = 1;
+  late int _period = widget.initialPeriod;
+  bool _showAllDays = false;
   @override
   Widget build(BuildContext context) {
     final provider = targetScheduleProvider((widget.target, _period));
@@ -237,7 +252,10 @@ class _TargetScheduleScreenState extends ConsumerState<TargetScheduleScreen> {
                 ],
                 onChanged: (period) {
                   if (period != null && period != _period) {
-                    setState(() => _period = period);
+                    setState(() {
+                      _period = period;
+                      _showAllDays = period != widget.initialPeriod;
+                    });
                   }
                 },
               ),
@@ -253,17 +271,39 @@ class _TargetScheduleScreenState extends ConsumerState<TargetScheduleScreen> {
                 loading: () => const Center(child: CircularProgressIndicator()),
                 error: (error, _) => _LoadError(
                     error: error, onRetry: () => ref.invalidate(provider)),
-                data: (entries) =>
-                    _EntryList(entries: entries, query: _query))),
+                data: (entries) {
+                  final days = widget.initialDays;
+                  if (days.isEmpty || _showAllDays) {
+                    return _EntryList(entries: entries, query: _query);
+                  }
+                  final selected = entries
+                      .where((entry) =>
+                          days.contains(DateUtils.dateOnly(entry.date)))
+                      .toList();
+                  return _EntryList(
+                    entries: selected,
+                    query: _query,
+                    header: InputChip(
+                      avatar:
+                          const Icon(Icons.calendar_today_outlined, size: 16),
+                      label: Text(days.length == 1
+                          ? DateFormat('dd.MM.yyyy').format(days.single)
+                          : 'Wybrane dni (${days.length})'),
+                      deleteButtonTooltipMessage: 'Pokaż cały okres',
+                      onDeleted: () => setState(() => _showAllDays = true),
+                    ),
+                  );
+                })),
       ]),
     );
   }
 }
 
 class _EntryList extends ConsumerWidget {
-  const _EntryList({required this.entries, required this.query});
+  const _EntryList({required this.entries, required this.query, this.header});
   final List<ScheduleEntry> entries;
   final String query;
+  final Widget? header;
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final colors = ref.watch(classTypeColorsProvider).value ?? {};
@@ -280,9 +320,23 @@ class _EntryList extends ConsumerWidget {
     return AppScrollView(
         child: ListView.builder(
       padding: const EdgeInsets.only(bottom: 32),
-      itemCount: filtered.isEmpty ? 1 : filtered.length,
-      itemBuilder: (context, index) {
+      itemCount:
+          (filtered.isEmpty ? 1 : filtered.length) + (header == null ? 0 : 1),
+      itemBuilder: (context, position) {
+        if (header != null && position == 0) {
+          return Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Align(alignment: Alignment.centerLeft, child: header),
+          );
+        }
+        final index = header == null ? position : position - 1;
         if (filtered.isEmpty) {
+          if (header != null && entries.isEmpty) {
+            return const Padding(
+              padding: EdgeInsets.all(24),
+              child: Text('Brak wpisów w planie sali na wybrane dni.'),
+            );
+          }
           return const Padding(
               padding: EdgeInsets.all(24), child: Text('Brak wyników.'));
         }
