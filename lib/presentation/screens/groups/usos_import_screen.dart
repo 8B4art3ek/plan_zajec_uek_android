@@ -378,34 +378,40 @@ class _UsosImportScreenState extends ConsumerState<UsosImportScreen> {
     if (selected.isEmpty) return;
 
     final repository = ref.read(scheduleRepositoryProvider);
-    final planPeriod = await _choosePlanPeriod(repository);
-    if (planPeriod == null || !mounted) return;
-
-    setState(() => _isImporting = true);
+    setState(() {
+      _isImporting = true;
+      _error = null;
+    });
     try {
+      final planPeriod = await _choosePlanPeriod(repository);
+      if (planPeriod == null || !mounted) return;
+
       await repository.setPlanPeriod(planPeriod);
       final result = await repository.importResolvedUsosGroups(selected);
+      if (!mounted) return;
       ref.invalidate(groupsProvider);
       ref.invalidate(todayScheduleProvider);
       ref.invalidate(refreshInfoProvider);
-      if (!mounted) return;
 
       final failures = result.refreshFailures.length;
       final message = failures == 0
           ? 'Dodano ${result.importedCount} grup.'
-          : 'Dodano ${result.importedCount} grup, bledy pobierania: $failures.';
+          : 'Zapisano grupy. Nie udało się pobrać planu dla $failures z nich. Odśwież plan ponownie.';
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(message), backgroundColor: AppColors.success),
+        SnackBar(
+          content: Text(message),
+          backgroundColor:
+              failures == 0 ? AppColors.success : AppColors.warning,
+        ),
       );
       Navigator.of(context).pop(true);
     } catch (error) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Nie udalo sie dodac grup: $error'),
-            backgroundColor: AppColors.error,
-          ),
-        );
+        setState(() {
+          _error = error is TimeoutException
+              ? 'Odczyt ustawień planu trwa zbyt długo. Spróbuj ponownie.'
+              : 'Nie udało się dokończyć importu. Spróbuj ponownie.';
+        });
       }
     } finally {
       if (mounted) setState(() => _isImporting = false);
@@ -413,7 +419,8 @@ class _UsosImportScreenState extends ConsumerState<UsosImportScreen> {
   }
 
   Future<int?> _choosePlanPeriod(ScheduleRepository repository) async {
-    final currentPeriod = await repository.getPlanPeriod();
+    final currentPeriod =
+        await repository.getPlanPeriod().timeout(const Duration(seconds: 5));
     if (!mounted) return null;
 
     return showDialog<int>(
@@ -464,7 +471,9 @@ class _UsosImportScreenState extends ConsumerState<UsosImportScreen> {
               child: AppScrollView(
                   child: ListView(
                 children: [
-                  _ImportStatus(status: _status, error: _error),
+                  _ImportStatus(
+                      status: _status,
+                      error: candidates.isEmpty ? _error : null),
                   if (_navigationLog.isNotEmpty) ...[
                     SizedBox(height: 16),
                     Text(
@@ -532,6 +541,10 @@ class _UsosImportScreenState extends ConsumerState<UsosImportScreen> {
                       SizedBox(height: 8),
                     ],
                     SizedBox(height: 12),
+                    if (_error != null) ...[
+                      Text(_error!, style: TextStyle(color: AppColors.error)),
+                      const SizedBox(height: 8),
+                    ],
                     SizedBox(
                       width: double.infinity,
                       child: ElevatedButton.icon(
