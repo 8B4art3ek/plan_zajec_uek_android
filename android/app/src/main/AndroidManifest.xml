@@ -12,6 +12,10 @@
         android:fullBackupContent="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:icon="@mipmap/ic_launcher">
+        <!-- Let the UI read the last committed plan while WorkManager saves a new one. -->
+        <meta-data
+            android:name="com.tekartik.sqflite.wal_enabled"
+            android:value="true" />
         <provider
             android:name=".UpdateFileProvider"
             android:authorities="${applicationId}.updates"
