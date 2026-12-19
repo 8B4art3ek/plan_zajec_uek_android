@@ -271,16 +271,22 @@ class ScheduleParser {
 
     var year = originalDate.year;
     final yearText = dateMatch.group(3);
-    if (yearText != null && yearText.isNotEmpty) {
+    if (yearText != null) {
+      if (yearText.length != 2 && yearText.length != 4) return null;
       year = int.parse(yearText);
       if (year < 100) year += 2000;
+    } else {
+      // A meeting can be brought forward. Infer the nearest year rather
+      // than treating every earlier day as a move to the next year.
+      final delta = month - originalDate.month;
+      if (delta < -6) year++;
+      if (delta > 6) year--;
     }
 
-    var date = DateTime(year, month, day);
-    if (yearText == null && date.isBefore(originalDate)) {
-      date = DateTime(year + 1, month, day);
-    }
+    final date = DateTime(year, month, day);
     if (date.day != day || date.month != month) return null;
+    // Keep an implausible year in the original note, not as a parsed date.
+    if (date.difference(originalDate).inDays.abs() > 366) return null;
 
     final afterDate = text.substring(dateMatch.end);
     final timeMatch = RegExp(
@@ -380,11 +386,12 @@ class ScheduleParser {
     if (trimmed.isEmpty) return null;
     final match = RegExp(r'(\d{4})-(\d{2})-(\d{2})').firstMatch(trimmed);
     if (match != null) {
-      return DateTime(
-        int.parse(match.group(1)!),
-        int.parse(match.group(2)!),
-        int.parse(match.group(3)!),
-      );
+      final year = int.parse(match.group(1)!);
+      final month = int.parse(match.group(2)!);
+      final day = int.parse(match.group(3)!);
+      final date = DateTime(year, month, day);
+      if (date.month != month || date.day != day) return null;
+      return date;
     }
     return null;
   }

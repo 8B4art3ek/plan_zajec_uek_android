@@ -69,6 +69,20 @@ void main() {
     expect(entry.newEndTime, isNull);
   });
 
+  test('an earlier meeting without a year stays in the same December', () {
+    final moved = parseMoved('Przeniesiono na 08.12 godz. 09:00-10:30').first;
+    expect(moved.newDate, DateTime(2026, 12, 8));
+    expect(moved.newStartTime, '09:00');
+  });
+
+  test('a mistyped year stays a note and cannot create a meeting in 2062', () {
+    const note = 'Przeniesiono na 18.12.2062 godz. 09:00-10:30';
+    final moved = parseMoved(note).first;
+    expect(moved.moveNote, note);
+    expect(moved.newDate, isNull);
+    expect(moved.newStartTime, isNull);
+  });
+
   test('no annotation never borrows hours from the next class', () {
     final moved = parseMoved('').first;
     expect(moved.newDate, isNull);

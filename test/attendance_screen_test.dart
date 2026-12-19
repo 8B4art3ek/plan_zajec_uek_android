@@ -4,6 +4,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:plan_zajec_uek/data/datasources/auth_service.dart';
+import 'package:plan_zajec_uek/data/datasources/attendance_journal.dart';
+import 'package:plan_zajec_uek/data/datasources/attendance_parser.dart';
+import 'package:plan_zajec_uek/data/datasources/local_database.dart';
+import 'package:plan_zajec_uek/domain/entities/group.dart';
+import 'package:plan_zajec_uek/domain/entities/schedule_entry.dart';
+import 'package:plan_zajec_uek/domain/entities/subject_filter.dart';
 import 'package:plan_zajec_uek/presentation/providers/providers.dart';
 import 'package:plan_zajec_uek/presentation/screens/attendance/attendance_screen.dart';
 import 'package:webview_flutter_platform_interface/webview_flutter_platform_interface.dart';
@@ -103,12 +109,215 @@ class _TestWebViewController extends PlatformWebViewController {
   }
 }
 
-Widget _app(Widget home) => ProviderScope(
-      overrides: [authServiceProvider.overrideWithValue(_TestAuthService())],
+class _Db extends Fake implements LocalDatabase {
+  final values = <String, String>{};
+  @override
+  Future<String?> getSetting(String key) async => values[key];
+  @override
+  Future<void> setSetting(String key, String value) async {
+    values[key] = value;
+  }
+
+  @override
+  Future<List<Group>> getAllGroups() async =>
+      const [Group(groupId: '1', groupType: GroupType.dean)];
+  @override
+  Future<List<SubjectFilter>> getAllSubjectFilters() async =>
+      const [SubjectFilter(subject: 'Ukryty', groupId: '1', isHidden: true)];
+  @override
+  Future<List<ScheduleEntry>> getSavedEntries() async {
+    final entry = ScheduleEntry(
+        id: 'e',
+        subject: 'Metody numeryczne',
+        classType: 'CW',
+        lecturer: '',
+        room: '',
+        date: DateTime(2026, 10, 12),
+        startTime: '08:00',
+        endTime: '09:30',
+        weekday: '',
+        durationHours: 2,
+        groupId: '1',
+        groupType: GroupType.dean);
+    return [
+      entry,
+      entry,
+      entry.copyWith(subject: 'Ukryty'),
+      entry.copyWith(subject: 'Inna grupa', groupId: '2'),
+      entry.copyWith(subject: 'MN', classType: 'Egzamin pisemny'),
+      entry.copyWith(subject: 'Metody num. (egz.)'),
+      entry.copyWith(subject: 'Sala', classType: 'Rezerwacja')
+    ];
+  }
+}
+
+Widget _app(Widget home, [_Db? db]) => ProviderScope(
+      overrides: [
+        if (db != null) localDatabaseProvider.overrideWithValue(db),
+        authServiceProvider.overrideWithValue(_TestAuthService())
+      ],
       child: MaterialApp(home: home),
     );
 
 void main() {
+  test('local exclusions are scoped to account, group, session and semester',
+      () {
+    expect(AttendanceJournal.storageKey('a'),
+        isNot(AttendanceJournal.storageKey('b')));
+    AttendanceSnapshot snapshot(String status) =>
+        AttendanceSnapshot(pageTitle: '', requiresLogin: false, headers: const [
+          'Identyfikator',
+          'Status',
+          'Termin otwarcia'
+        ], rows: [
+          ['Matma, CW, grupa 1\n26/27Z', status, '14.12.2026 10:00'],
+          [
+            'Matma, CW, grupa 2\n26/27Z',
+            'Nie zarejestrowano',
+            '14.12.2026 10:00'
+          ],
+          ['Matma, CW, grupa 1\n26/27Z', 'Zarejestrowano', '15.12.2026 10:00'],
+          ['Matma, CW, grupa 1\n25/26Z', 'Brak obecności', '14.12.2025 10:00'],
+        ]);
+    const journal = AttendanceJournal();
+    final initial = journal.merge(snapshot('Brak obecności'), []);
+    expect(initial, hasLength(2));
+    final item = initial.first.items.first;
+    final edited =
+        AttendanceJournal.decode(journal.change(item, null).encode());
+    final after = edited.merge(snapshot('Zarejestrowano'), []);
+    expect(after.first.visible, hasLength(2));
+    expect(after.first.visible.first.absent, isTrue);
+    expect(after.last.visible, hasLength(1));
+    expect(
+        edited
+            .restore(item.id)
+            .merge(snapshot('Zarejestrowano'), [])
+            .first
+            .visible
+            .first
+            .present,
+        isTrue);
+  });
+
+  testWidgets(
+      'plan-only subject, manual absence, correction and removal persist',
+      (tester) async {
+    final db = _Db();
+    WebViewPlatform.instance = _TestWebViewPlatform(
+        result: {..._result, 'rows': <List<String>>[], 'isEmpty': true});
+    Future<void> tap(Finder f) async {
+      await tester.ensureVisible(f);
+      await tester.pumpAndSettle();
+      await tester.tap(f);
+      await tester.pumpAndSettle();
+    }
+
+    await tester.pumpWidget(_app(AttendanceScreen(), db));
+    await tester.pumpAndSettle();
+    expect(find.text('Przedmioty: 1'), findsOneWidget);
+    await tap(find.text('Metody numeryczne'));
+    await tap(find.text('Dodaj wpis'));
+    await tap(find.widgetWithText(ChoiceChip, 'Nieobecność'));
+    await tap(find.text('Zapisz'));
+    expect(find.text('Wpis ręczny'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(_app(AttendanceScreen(), db));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Nieobecności: 1'), findsOneWidget);
+    await tap(find.text('Metody numeryczne'));
+    await tap(find.byTooltip('Opcje wpisu'));
+    await tap(find.text('Oznacz obecność'));
+    expect(find.textContaining('Obecności: 1'), findsOneWidget);
+    await tap(find.byTooltip('Opcje wpisu'));
+    await tap(find.text('Usuń wpis'));
+    await tap(find.text('Usuń'));
+    expect(find.text('Do uzupełnienia (1)'), findsOneWidget);
+    expect(
+        AttendanceJournal.decode(
+                db.values[AttendanceJournal.storageKey('test')])
+            .manual,
+        isEmpty);
+  });
+
+  testWidgets('mark a planned lesson, cancel, restore and reclassify it',
+      (tester) async {
+    final db = _Db();
+    WebViewPlatform.instance = _TestWebViewPlatform(
+        result: {..._result, 'rows': <List<String>>[], 'isEmpty': true});
+    Future<void> tap(Finder f) async {
+      await tester.ensureVisible(f);
+      await tester.pumpAndSettle();
+      await tester.tap(f);
+      await tester.pumpAndSettle();
+    }
+
+    await tester.binding.setSurfaceSize(const Size(360, 740));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(_app(AttendanceScreen(), db));
+    await tester.pumpAndSettle();
+    expect(find.text('Przedmioty: 1'), findsOneWidget);
+    expect(find.text('Do uzupełnienia: 1'), findsOneWidget);
+    await tap(find.text('Metody numeryczne'));
+    expect(find.text('12.10.2026  ·  08:00–09:30'), findsOneWidget);
+    await tap(find.text('Zajęcia się nie odbyły'));
+    expect(find.text('Do uzupełnienia (1)'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(_app(AttendanceScreen(), db));
+    await tester.pumpAndSettle();
+    await tap(find.text('Metody numeryczne'));
+    expect(find.textContaining('Obecności: 0  ·  Nieobecności: 0'),
+        findsOneWidget);
+    await tap(find.text('Nie odbyły się (1)'));
+    await tap(find.byTooltip('Przywróć termin'));
+    await tap(find.text('Obecność'));
+    expect(find.textContaining('Obecności: 1'), findsOneWidget);
+    expect(find.text('Do uzupełnienia (1)'), findsNothing);
+    await tap(find.byTooltip('Opcje wpisu'));
+    await tap(find.text('Zajęcia się nie odbyły'));
+    expect(find.text('Wpis ręczny'), findsNothing);
+    await tap(find.text('Nie odbyły się (1)'));
+    await tap(find.byTooltip('Przywróć termin'));
+    await tap(find.text('Nieobecność'));
+    expect(find.textContaining('Nieobecności: 1'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('exclude and restore a portal absence after refresh',
+      (tester) async {
+    final db = _Db();
+    WebViewPlatform.instance = _TestWebViewPlatform(result: {
+      ..._result,
+      'rows': [
+        ['Metody numeryczne, CW, grupa 7\n26/27Z', 'Brak obecności']
+      ]
+    });
+    await tester.pumpWidget(_app(AttendanceScreen(), db));
+    await tester.pumpAndSettle();
+    Future<void> tap(Finder f) async {
+      await tester.ensureVisible(f);
+      await tester.pumpAndSettle();
+      await tester.tap(f);
+      await tester.pumpAndSettle();
+    }
+
+    await tap(find.text('Metody numeryczne'));
+    await tap(find.byTooltip('Opcje wpisu'));
+    await tap(find.text('Ukryj błędny wpis'));
+    expect(find.textContaining('Do uzupełnienia'), findsNothing);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await tap(find.byTooltip('Odśwież obecności'));
+    expect(find.textContaining('Nieobecności: 0'), findsOneWidget);
+    await tap(find.text('Metody numeryczne'));
+    await tap(find.text('Ukryte z UEK (1)'));
+    await tap(find.byTooltip('Opcje wpisu'));
+    await tap(find.text('Przywróć wpis UEK'));
+    expect(find.textContaining('Nieobecności: 1'), findsOneWidget);
+  });
+
   testWidgets(
       'expands newest semester and keeps older subject details separate',
       (tester) async {

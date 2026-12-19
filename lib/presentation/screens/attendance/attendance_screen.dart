@@ -2,6 +2,10 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:intl/intl.dart';
+import '../../../data/datasources/attendance_journal.dart';
+import '../../../domain/entities/schedule_entry.dart';
+import '../../providers/attendance_providers.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
 import '../../../core/theme/app_theme.dart';
@@ -138,12 +142,26 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final journal = ref.watch(attendanceJournalProvider);
+    final plan = ref.watch(attendancePlanProvider);
     return ListenableBuilder(
       listenable: _loader,
       builder: (context, _) {
         final state = _loader.state;
         final snapshot = state.snapshot;
-        final semesters = snapshot?.semesters ?? const <AttendanceSemester>[];
+        final entries = plan.valueOrNull ?? const <ScheduleEntry>[];
+        final courses = (journal.valueOrNull ?? const AttendanceJournal())
+            .merge(snapshot, entries);
+        final semesters = <String?, List<CourseAttendance>>{};
+        for (final course in courses) {
+          semesters.putIfAbsent(course.course.semester, () => []).add(course);
+        }
+        Future<void> refresh() async {
+          ref.invalidate(attendancePlanProvider);
+          if (journal.hasError) ref.invalidate(attendanceJournalProvider);
+          await _loader.load(forceReload: true);
+        }
+
         return Scaffold(
           appBar: AppBar(
             title: Text('Moje obecności'),
@@ -151,9 +169,7 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
               IconButton(
                 icon: Icon(Icons.refresh_rounded),
                 tooltip: 'Odśwież obecności',
-                onPressed: state.loading
-                    ? null
-                    : () => _loader.load(forceReload: true),
+                onPressed: state.loading ? null : refresh,
               ),
             ],
           ),
@@ -182,76 +198,80 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
                     ),
                   ),
                 ),
-                if (state.loading)
-                  Center(
-                    child: Padding(
-                        padding: const EdgeInsets.all(24),
-                        child:
-                            Column(mainAxisSize: MainAxisSize.min, children: [
-                          CircularProgressIndicator(color: AppColors.primary),
-                          const SizedBox(height: 16),
-                          Text(state.status, textAlign: TextAlign.center),
-                        ])),
-                  )
-                else if (state.error != null)
+                if (state.loading && courses.isEmpty)
+                  Center(child: Text(state.status))
+                else if (state.error != null && courses.isEmpty)
                   _AttendanceError(
-                    status: state.status,
-                    error: state.error!,
-                    onRetry: () => _loader.load(forceReload: true),
-                  )
-                else if (snapshot != null)
+                      status: state.status,
+                      error: state.error!,
+                      onRetry: refresh)
+                else
                   RefreshIndicator(
-                    color: AppColors.primary,
-                    backgroundColor: AppColors.surface,
-                    onRefresh: () => _loader.load(forceReload: true),
-                    child: AppScrollView(
-                        child: ListView.separated(
-                      physics: const AlwaysScrollableScrollPhysics(),
-                      padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
-                      itemCount: semesters.isEmpty ? 1 : semesters.length,
-                      separatorBuilder: (_, __) => SizedBox(height: 10),
-                      itemBuilder: (context, index) {
-                        if (semesters.isEmpty) {
-                          return Text(
-                            'Brak obecności.',
-                            style: TextStyle(
-                              color: AppColors.onSurfaceMuted,
-                              fontSize: 13,
+                      onRefresh: refresh,
+                      child: AppScrollView(
+                          child: ListView(
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        padding: const EdgeInsets.fromLTRB(16, 4, 16, 32),
+                        children: [
+                          if (state.loading) const LinearProgressIndicator(),
+                          if (state.error != null)
+                            const Text(
+                                'Portal UEK jest niedostępny. Pokazano tylko dane lokalne.'),
+                          if (journal.hasError)
+                            const Text(
+                                'Nie udało się odczytać korekt. Odśwież, aby spróbować ponownie.'),
+                          if (plan.hasError)
+                            const Text(
+                                'Nie udało się odczytać przedmiotów z planu.'),
+                          if (courses.isEmpty) const Text('Brak obecności.'),
+                          for (final group in semesters.entries)
+                            ExpansionTile(
+                              key: ValueKey(group.key ?? 'unknown-semester'),
+                              initiallyExpanded:
+                                  group.key == semesters.keys.first,
+                              tilePadding: EdgeInsets.zero,
+                              shape: const Border(),
+                              collapsedShape: const Border(),
+                              title: Text(_semesterLabel(group.key)),
+                              subtitle:
+                                  Text('Przedmioty: ${group.value.length}'),
+                              children: [
+                                for (final course in group.value)
+                                  Card(
+                                      child: ListTile(
+                                    title: Text(course.course.name),
+                                    subtitle: Text([
+                                      if (course.items.isNotEmpty)
+                                        course.counts,
+                                      if (course.pending.isNotEmpty)
+                                        'Do uzupełnienia: ${course.pending.length}'
+                                      else if (course.items.isEmpty)
+                                        'Brak wpisów',
+                                    ].join('\n')),
+                                    trailing:
+                                        const Icon(Icons.chevron_right_rounded),
+                                    onTap: () => Navigator.of(context).push(
+                                        MaterialPageRoute(
+                                            builder: (_) => ListenableBuilder(
+                                                listenable: _loader,
+                                                builder: (_, __) =>
+                                                    AttendanceSubjectScreen(
+                                                      subject: AttendanceSubject(
+                                                          name: course
+                                                              .course.name,
+                                                          records: const []),
+                                                      semesterLabel:
+                                                          _semesterLabel(
+                                                              group.key),
+                                                      source: course,
+                                                      portal: _loader
+                                                          .state.snapshot,
+                                                    )))),
+                                  )),
+                              ],
                             ),
-                          );
-                        }
-                        final semester = semesters[index];
-                        return ExpansionTile(
-                          key: ValueKey(semester.code ?? 'unknown-semester'),
-                          initiallyExpanded: index == 0,
-                          tilePadding: EdgeInsets.zero,
-                          childrenPadding: const EdgeInsets.only(bottom: 12),
-                          shape: const Border(),
-                          collapsedShape: const Border(),
-                          title: Text(semester.label),
-                          subtitle:
-                              Text('Przedmioty: ${semester.subjects.length}'),
-                          children: [
-                            for (final subject in semester.subjects)
-                              Padding(
-                                padding: const EdgeInsets.only(top: 10),
-                                child: _AttendanceSubjectTile(
-                                  subject: subject,
-                                  onTap: () => Navigator.of(context).push(
-                                    MaterialPageRoute(
-                                      builder: (_) => AttendanceSubjectScreen(
-                                        subject: subject,
-                                        semesterLabel: semester.label,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                          ],
-                        );
-                      },
-                    )),
-                  ),
+                        ],
+                      ))),
               ],
             )),
           ]),
@@ -261,187 +281,495 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
   }
 }
 
-class _AttendanceSubjectTile extends StatelessWidget {
-  _AttendanceSubjectTile({required this.subject, required this.onTap});
+String _semesterLabel(String? code) =>
+    AttendanceSemester(code: code, subjects: const []).label;
 
-  final AttendanceSubject subject;
-  final VoidCallback onTap;
+enum _Action { present, absent, remove, restore, cancel }
 
-  @override
-  Widget build(BuildContext context) {
-    return Card(
-      margin: EdgeInsets.zero,
-      child: ListTile(
-        contentPadding: const EdgeInsets.fromLTRB(16, 10, 12, 10),
-        title: Text(
-          subject.name,
-          style: TextStyle(
-            color: AppColors.onSurface,
-            fontWeight: FontWeight.w600,
-          ),
-        ),
-        subtitle: Padding(
-          padding: const EdgeInsets.only(top: 6),
-          child: Text(
-            '${subject.records.length} wpisy · ${subject.registeredCount} zarejestrowane',
-            style: TextStyle(color: AppColors.onSurfaceMuted),
-          ),
-        ),
-        trailing: Icon(Icons.chevron_right_rounded),
-        onTap: onTap,
-      ),
-    );
-  }
-}
-
-class AttendanceSubjectScreen extends StatelessWidget {
-  AttendanceSubjectScreen(
-      {super.key, required this.subject, this.semesterLabel});
-
+class AttendanceSubjectScreen extends ConsumerWidget {
+  const AttendanceSubjectScreen(
+      {super.key,
+      required this.subject,
+      this.semesterLabel,
+      this.source,
+      this.portal});
   final AttendanceSubject subject;
   final String? semesterLabel;
+  final CourseAttendance? source;
+  final AttendanceSnapshot? portal;
+
+  Future<void> _save(BuildContext context, WidgetRef ref,
+      AttendanceJournal Function(AttendanceJournal) update) async {
+    try {
+      await ref.read(attendanceJournalProvider.notifier).save(update);
+    } catch (_) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('Nie udało się zapisać zmiany. Spróbuj ponownie.')));
+      }
+    }
+  }
+
+  Future<void> _act(BuildContext context, WidgetRef ref, AttendanceItem item,
+      _Action action) async {
+    if (action == _Action.remove && item.manual) {
+      final confirmed = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+                  title: const Text('Usunąć wpis?'),
+                  content:
+                      Text('${item.record.openedAt} · ${item.record.status}'),
+                  actions: [
+                    TextButton(
+                        onPressed: () => Navigator.pop(ctx),
+                        child: const Text('Anuluj')),
+                    TextButton(
+                        onPressed: () => Navigator.pop(ctx, true),
+                        child: const Text('Usuń'))
+                  ]));
+      if (confirmed != true || !context.mounted) return;
+    }
+    await _save(
+        context,
+        ref,
+        (journal) => switch (action) {
+              _Action.restore => journal.restore(item.id),
+              _Action.cancel => journal.cancelLesson(item.id),
+              _Action.remove => journal.change(item, null),
+              _Action.present => journal.change(item, true),
+              _Action.absent => journal.change(item, false),
+            });
+  }
 
   @override
-  Widget build(BuildContext context) {
-    final recordsByType = <String, List<AttendanceRecord>>{};
-    for (final record in subject.records) {
-      final type = record.classType.isEmpty ? 'Inne zajęcia' : record.classType;
-      recordsByType.putIfAbsent(type, () => []).add(record);
+  Widget build(BuildContext context, WidgetRef ref) {
+    final original = source;
+    final journal =
+        original == null ? null : ref.watch(attendanceJournalProvider);
+    final editable = journal?.asData != null;
+    final course = original == null
+        ? (CourseAttendance((name: subject.name, semester: null))
+          ..items.addAll(subject.records.map((r) => (
+                id: '',
+                record: r,
+                manual: false,
+                hidden: false,
+                correction: null
+              ))))
+        : journal?.valueOrNull
+                ?.merge(portal, original.lessons)
+                .where((c) => c.matches(original.course))
+                .firstOrNull ??
+            (editable ? CourseAttendance(original.course) : original);
+    final groups = <String, List<AttendanceItem>>{};
+    final hidden = <AttendanceItem>[];
+    for (final item in course.items) {
+      final type = item.record.classType;
+      if (item.hidden) {
+        hidden.add(item);
+      } else {
+        groups
+            .putIfAbsent(type.isEmpty ? 'Inne zajęcia' : type, () => [])
+            .add(item);
+      }
     }
-    final showTypeSections = recordsByType.length > 1;
-
+    Widget card(AttendanceItem i) => _AttendanceRecordCard(
+        item: i,
+        fromPlan: i.manual && course.slots.any((slot) => slot.id == i.id),
+        onAction: editable ? (a) => _act(context, ref, i, a) : null);
     return Scaffold(
       appBar: AppBar(title: Text(subject.name)),
       body: AppScrollView(
           child: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
-        children: [
-          if (semesterLabel != null)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 16),
-              child: Text(semesterLabel!,
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
+              children: [
+            if (semesterLabel != null)
+              Text(semesterLabel!,
                   style: TextStyle(color: AppColors.onSurfaceMuted)),
-            ),
-          ...showTypeSections
-              ? [
-                  for (final entry in recordsByType.entries) ...[
-                    _AttendanceSection(
-                      title: entry.key,
-                      records: entry.value,
+            if (original != null) ...[
+              const SizedBox(height: 8),
+              Text(course.counts,
+                  style: Theme.of(context).textTheme.titleMedium),
+              const SizedBox(height: 12),
+              OutlinedButton.icon(
+                  icon: const Icon(Icons.add),
+                  label: const Text('Dodaj wpis'),
+                  onPressed: !editable
+                      ? null
+                      : () async {
+                          final result = await showDialog<_NewEntry>(
+                              context: context,
+                              builder: (_) => _AddEntry(course: course));
+                          if (result != null && context.mounted) {
+                            await _save(
+                                context,
+                                ref,
+                                (j) => j.add(course.course, result.type,
+                                    result.time, result.present));
+                          }
+                        }),
+              const SizedBox(height: 6),
+              Text(
+                  editable
+                      ? 'Ręczne zmiany dotyczą tylko tej aplikacji. Portal UEK pozostaje bez zmian.'
+                      : 'Edycja lokalna niedostępna.',
+                  style: Theme.of(context).textTheme.bodySmall),
+            ],
+            if (course.pending.isNotEmpty && editable) ...[
+              const SizedBox(height: 18),
+              Text('Do uzupełnienia (${course.pending.length})',
+                  style: Theme.of(context).textTheme.titleMedium),
+              const SizedBox(height: 4),
+              const Text('Terminy bez decyzji nie wpływają na frekwencję.'),
+              for (final slot in course.pending)
+                _PendingMeeting(
+                    key: ValueKey(slot.id),
+                    slot: slot,
+                    onMark: (present) => _save(
+                        context,
+                        ref,
+                        (j) => present == null
+                            ? j.cancelLesson(slot.id)
+                            : j.add(
+                                course.course, slot.type, slot.time, present))),
+            ],
+            if (course.cancelled.isNotEmpty)
+              ExpansionTile(
+                key: const ValueKey('cancelled-lessons'),
+                tilePadding: EdgeInsets.zero,
+                title: Text('Nie odbyły się (${course.cancelled.length})'),
+                children: [
+                  for (final slot in course.cancelled)
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(_slotLabel(slot)),
+                      subtitle: Text(slot.type),
+                      trailing: IconButton(
+                        tooltip: 'Przywróć termin',
+                        icon: const Icon(Icons.undo_rounded),
+                        onPressed: !editable
+                            ? null
+                            : () => _save(
+                                context, ref, (j) => j.restoreLesson(slot.id)),
+                      ),
                     ),
-                    if (entry.key != recordsByType.keys.last)
-                      SizedBox(height: 22),
-                  ],
-                ]
-              : [
-                  for (final record in subject.records) ...[
-                    _AttendanceRecordCard(record: record),
-                    if (record != subject.records.last) SizedBox(height: 10),
-                  ],
                 ],
-        ],
-      )),
+              ),
+            if (groups.isEmpty &&
+                course.pending.isEmpty &&
+                course.cancelled.isEmpty)
+              const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 20),
+                  child: Text('Brak wpisów.')),
+            if (groups.isNotEmpty && course.pending.isNotEmpty)
+              Padding(
+                  padding: const EdgeInsets.only(top: 18),
+                  child: Text('Uzupełnione',
+                      style: Theme.of(context).textTheme.titleMedium)),
+            for (final g in groups.entries) ...[
+              if (groups.length > 1)
+                Padding(
+                    padding: const EdgeInsets.only(top: 18),
+                    child: Text(g.key,
+                        style: Theme.of(context).textTheme.titleMedium)),
+              for (final i in g.value)
+                Padding(
+                    padding: const EdgeInsets.only(top: 10), child: card(i)),
+            ],
+            if (hidden.isNotEmpty)
+              ExpansionTile(
+                  tilePadding: EdgeInsets.zero,
+                  title: Text('Ukryte z UEK (${hidden.length})'),
+                  children: [for (final i in hidden) card(i)]),
+          ])),
     );
   }
 }
 
-class _AttendanceSection extends StatelessWidget {
-  _AttendanceSection({
-    required this.title,
-    required this.records,
-  });
+String _slotLabel(AttendanceSlot slot) {
+  final start = DateFormat('dd.MM.yyyy  ·  HH:mm').format(slot.time);
+  return slot.end.isEmpty ? start : '$start–${slot.end}';
+}
 
-  final String title;
-  final List<AttendanceRecord> records;
+class _PendingMeeting extends StatelessWidget {
+  const _PendingMeeting({super.key, required this.slot, required this.onMark});
+  final AttendanceSlot slot;
+  final ValueChanged<bool?> onMark;
 
   @override
-  Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          title,
-          style: TextStyle(
-            color: AppColors.onSurface,
-            fontSize: 17,
-            fontWeight: FontWeight.w700,
-          ),
-        ),
-        SizedBox(height: 10),
-        for (final record in records) ...[
-          _AttendanceRecordCard(record: record),
-          if (record != records.last) SizedBox(height: 10),
-        ],
-      ],
-    );
-  }
+  Widget build(BuildContext context) => Card(
+        margin: const EdgeInsets.only(top: 10),
+        child: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 12, 12, 4),
+            child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(_slotLabel(slot),
+                      style: Theme.of(context).textTheme.titleMedium),
+                  Text(slot.type, style: Theme.of(context).textTheme.bodySmall),
+                  const SizedBox(height: 6),
+                  Wrap(spacing: 8, children: [
+                    for (final present in [true, false])
+                      OutlinedButton.icon(
+                          style: OutlinedButton.styleFrom(
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 10),
+                              foregroundColor: AppColors.readableAccent(
+                                  present ? AppColors.success : AppColors.error,
+                                  AppColors.surface)),
+                          icon: Icon(
+                              present
+                                  ? Icons.check_rounded
+                                  : Icons.close_rounded,
+                              size: 18),
+                          label: Text(present ? 'Obecność' : 'Nieobecność'),
+                          onPressed: () => onMark(present)),
+                  ]),
+                  Align(
+                      alignment: Alignment.centerLeft,
+                      child: TextButton.icon(
+                          style: TextButton.styleFrom(
+                              foregroundColor: AppColors.onSurfaceMuted),
+                          icon: const Icon(Icons.event_busy_outlined, size: 17),
+                          label: const Text('Zajęcia się nie odbyły'),
+                          onPressed: () => onMark(null))),
+                ])),
+      );
 }
 
 class _AttendanceRecordCard extends StatelessWidget {
-  _AttendanceRecordCard({required this.record});
-
-  final AttendanceRecord record;
-
+  const _AttendanceRecordCard(
+      {required this.item, required this.onAction, required this.fromPlan});
+  final bool fromPlan;
+  final AttendanceItem item;
+  final ValueChanged<_Action>? onAction;
   @override
   Widget build(BuildContext context) {
+    final record = item.record;
+    final color = item.present
+        ? AppColors.success
+        : item.absent
+            ? AppColors.error
+            : AppColors.onSurfaceMuted;
     return Card(
-      margin: EdgeInsets.zero,
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            if (record.classDetails.isNotEmpty)
-              Text(
-                record.classDetails,
-                style: TextStyle(
-                  color: AppColors.onSurface,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            if (record.classDetails.isNotEmpty) SizedBox(height: 10),
-            _AttendanceValue(
-              icon: Icons.event_available_rounded,
-              label: 'Data rejestracji',
-              value: record.registeredAt,
-            ),
-            SizedBox(height: 8),
-            _AttendanceValue(
-              icon: Icons.schedule_rounded,
-              label: 'Termin otwarcia',
-              value: record.openedAt,
-            ),
-            SizedBox(height: 10),
-            Row(
-              children: [
-                Icon(
-                  record.isRegistered
-                      ? Icons.check_circle_rounded
-                      : Icons.radio_button_unchecked_rounded,
-                  color: record.isRegistered
-                      ? AppColors.success
-                      : AppColors.onSurfaceMuted,
-                  size: 18,
-                ),
-                SizedBox(width: 7),
+        margin: EdgeInsets.zero,
+        child: Padding(
+            padding: const EdgeInsets.all(14),
+            child:
+                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Row(children: [
                 Expanded(
-                  child: Text(
-                    record.status.isEmpty ? 'Brak statusu' : record.status,
-                    style: TextStyle(
-                      color: record.isRegistered
-                          ? AppColors.success
-                          : AppColors.onSurfaceMuted,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
+                    child: Text(
+                        record.classDetails.isEmpty
+                            ? 'Zajęcia'
+                            : record.classDetails,
+                        style: const TextStyle(fontWeight: FontWeight.w600))),
+                if (onAction != null)
+                  PopupMenuButton<_Action>(
+                      tooltip: 'Opcje wpisu',
+                      onSelected: onAction,
+                      itemBuilder: (_) => [
+                            if (!item.hidden) ...[
+                              if (!item.present)
+                                const PopupMenuItem(
+                                    value: _Action.present,
+                                    child: Text('Oznacz obecność')),
+                              if (!item.absent)
+                                const PopupMenuItem(
+                                    value: _Action.absent,
+                                    child: Text('Oznacz nieobecność')),
+                              if (fromPlan)
+                                const PopupMenuItem(
+                                    value: _Action.cancel,
+                                    child: Text('Zajęcia się nie odbyły')),
+                              PopupMenuItem(
+                                  value: _Action.remove,
+                                  child: Text(item.manual
+                                      ? 'Usuń wpis'
+                                      : 'Ukryj błędny wpis')),
+                            ],
+                            if (item.hidden || item.correction != null)
+                              const PopupMenuItem(
+                                  value: _Action.restore,
+                                  child: Text('Przywróć wpis UEK')),
+                          ]),
+              ]),
+              if (!item.manual && record.registeredAt.isNotEmpty) ...[
+                _AttendanceValue(
+                    icon: Icons.event_available_rounded,
+                    label: 'Data rejestracji',
+                    value: record.registeredAt),
+                const SizedBox(height: 8),
               ],
-            ),
-          ],
-        ),
-      ),
-    );
+              _AttendanceValue(
+                  icon: Icons.schedule_rounded,
+                  label: item.manual ? 'Termin zajęć' : 'Termin otwarcia',
+                  value: record.openedAt),
+              const SizedBox(height: 10),
+              Row(children: [
+                Icon(
+                    item.present
+                        ? Icons.check_circle_rounded
+                        : Icons.radio_button_unchecked_rounded,
+                    color: color,
+                    size: 18),
+                const SizedBox(width: 7),
+                Expanded(
+                    child: Text(
+                        item.correction != null
+                            ? (item.present ? 'Obecność' : 'Nieobecność')
+                            : record.status.isEmpty
+                                ? 'Brak statusu'
+                                : record.status,
+                        style: TextStyle(
+                            color: color, fontWeight: FontWeight.w600))),
+              ]),
+              if (item.manual || item.correction != null)
+                Text(
+                    item.manual
+                        ? 'Wpis ręczny'
+                        : 'Korekta lokalna · UEK: ${record.status}',
+                    style: Theme.of(context).textTheme.bodySmall),
+            ])));
   }
+}
+
+typedef _NewEntry = ({DateTime time, String type, bool present});
+
+class _AddEntry extends StatefulWidget {
+  const _AddEntry({required this.course});
+  final CourseAttendance course;
+  @override
+  State<_AddEntry> createState() => _AddEntryState();
+}
+
+class _AddEntryState extends State<_AddEntry> {
+  late DateTime time;
+  late String type;
+  late final List<String> types;
+  late final List<AttendanceSlot> lessons;
+  bool present = true;
+
+  @override
+  void initState() {
+    super.initState();
+    final now = DateTime.now();
+    lessons = widget.course.slots;
+    types = {
+      for (final e in lessons) e.type,
+      for (final e in widget.course.lessons) e.classType,
+      for (final i in widget.course.items) i.record.classType,
+      'Ćwiczenia',
+      'Wykład',
+      'Laboratorium',
+      'Lektorat',
+      'Inne zajęcia'
+    }.where((t) => t.isNotEmpty).toList();
+    final suggested = widget.course.pending.firstOrNull ?? lessons.firstOrNull;
+    time = suggested?.time ?? now;
+    type = suggested?.type ?? types.first;
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+        title: const Text('Dodaj wpis'),
+        scrollable: true,
+        content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(widget.course.course.name),
+              if (lessons.isNotEmpty)
+                PopupMenuButton<int>(
+                  tooltip: 'Wybierz z planu',
+                  onSelected: (i) => setState(() {
+                    time = lessons[i].time;
+                    type = lessons[i].type;
+                  }),
+                  itemBuilder: (_) => [
+                    for (final (index, slot) in lessons.indexed)
+                      PopupMenuItem(
+                          value: index,
+                          child: Text(
+                              '${DateFormat("dd.MM.yyyy HH:mm").format(slot.time)} · ${slot.type}')),
+                  ],
+                  child: const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 12),
+                      child: Text('Wybierz z planu ▾')),
+                ),
+              const SizedBox(height: 12),
+              DropdownButtonFormField<String>(
+                  key: ValueKey(type),
+                  initialValue: type,
+                  isExpanded: true,
+                  decoration: const InputDecoration(labelText: 'Rodzaj zajęć'),
+                  items: [
+                    for (final t in types)
+                      DropdownMenuItem(
+                          value: t,
+                          child: Text(t, overflow: TextOverflow.ellipsis))
+                  ],
+                  onChanged: (t) {
+                    if (t != null) setState(() => type = t);
+                  }),
+              TextButton.icon(
+                  icon: const Icon(Icons.calendar_today_outlined),
+                  label: Text(DateFormat('dd.MM.yyyy').format(time)),
+                  onPressed: () async {
+                    final picked = await showDatePicker(
+                        context: context,
+                        initialDate: time,
+                        firstDate: DateTime(2000),
+                        lastDate: DateTime.now());
+                    if (picked != null && mounted) {
+                      setState(() => time = DateTime(picked.year, picked.month,
+                          picked.day, time.hour, time.minute));
+                    }
+                  }),
+              TextButton.icon(
+                  icon: const Icon(Icons.schedule),
+                  label: Text(DateFormat('HH:mm').format(time)),
+                  onPressed: () async {
+                    final picked = await showTimePicker(
+                        context: context,
+                        initialTime: TimeOfDay.fromDateTime(time),
+                        builder: (ctx, child) => MediaQuery(
+                            data: MediaQuery.of(ctx)
+                                .copyWith(alwaysUse24HourFormat: true),
+                            child: child!));
+                    if (picked != null && mounted) {
+                      setState(() => time = DateTime(time.year, time.month,
+                          time.day, picked.hour, picked.minute));
+                    }
+                  }),
+              for (final value in [true, false])
+                ChoiceChip(
+                    label: Text(value ? 'Obecność' : 'Nieobecność'),
+                    selected: present == value,
+                    onSelected: (_) => setState(() => present = value)),
+              if (widget.course.course.semester != null &&
+                  semesterFor(time) != widget.course.course.semester)
+                Text(
+                    'Wpis trafi do wybranego semestru: ${widget.course.course.semester}.',
+                    style: Theme.of(context).textTheme.bodySmall),
+              if (widget.course.items.any((i) =>
+                  i.manual &&
+                  i.record.classType == type &&
+                  i.record.openedAt ==
+                      DateFormat('dd.MM.yyyy HH:mm').format(time)))
+                const Text(
+                    'Zapis zmieni istniejący wpis ręczny z tego terminu.'),
+            ]),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Anuluj')),
+          FilledButton(
+              onPressed: () => Navigator.pop(
+                  context, (time: time, type: type, present: present)),
+              child: const Text('Zapisz')),
+        ],
+      );
 }
 
 class _AttendanceValue extends StatelessWidget {
