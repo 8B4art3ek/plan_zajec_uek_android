@@ -64,7 +64,7 @@ Future<void> showScheduleEntryDetailsSheet({
             SizedBox(height: 12),
             _DetailRow(
               icon: Icons.access_time_rounded,
-              label: 'Data i godzina',
+              label: entry.isMoved ? 'Pierwotny termin' : 'Data i godzina',
               value:
                   '${entry.date.day.toString().padLeft(2, '0')}.${entry.date.month.toString().padLeft(2, '0')}.${entry.date.year}\n${entry.startTime} - ${entry.endTime}',
             ),
@@ -110,6 +110,14 @@ Future<void> showScheduleEntryDetailsSheet({
                 label: 'Nowy termin',
                 value:
                     '${entry.newDate!.day.toString().padLeft(2, '0')}.${entry.newDate!.month.toString().padLeft(2, '0')}.${entry.newDate!.year} ${entry.newStartTime ?? ''}${entry.newEndTime == null ? '' : ' - ${entry.newEndTime}'}',
+              ),
+            ],
+            if (entry.isMoved && entry.moveNote != null) ...[
+              const SizedBox(height: 12),
+              _DetailRow(
+                icon: Icons.chat_bubble_outline_rounded,
+                label: 'Komentarz UEK',
+                value: entry.moveNote!,
               ),
             ],
             if (onEdit != null) ...[

@@ -194,9 +194,35 @@ class _MovedClassCard extends StatelessWidget {
     final newDateText = newDate == null
         ? null
         : '${newDate.day.toString().padLeft(2, '0')}.${newDate.month.toString().padLeft(2, '0')}';
-    final newTimeText =
-        newStart == null ? null : _formatTimeRange(newStart, newEnd);
+    final timeOnly = newDate == entry.date && newStart != null;
+    final separator = timeOnly ? '-' : '–';
+    final newTimeText = newStart != null && newEnd != null && newEnd.isNotEmpty
+        ? '$newStart$separator$newEnd'
+        : newStart;
+    final String? moveText;
+    if (newDateText == null) {
+      moveText = entry.moveNote;
+    } else if (timeOnly) {
+      moveText = 'Nowa godzina: $newTimeText';
+    } else if (compact && newTimeText != null) {
+      moveText = '$newDateText\n$newTimeText';
+    } else {
+      moveText =
+          'Przeniesione na: $newDateText${newTimeText == null ? '' : ' $newTimeText'}';
+    }
 
+    final moveLabel = moveText == null
+        ? null
+        : Text(
+            moveText,
+            maxLines: timeOnly ? 1 : 2,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: AppColors.warning,
+              fontSize: 13,
+              fontWeight: FontWeight.w500,
+            ),
+          );
     return Container(
       margin: margin,
       height:
@@ -266,7 +292,7 @@ class _MovedClassCard extends StatelessWidget {
                 decoration: TextDecoration.lineThrough,
               ),
             ),
-            if (newDateText != null) ...[
+            if (moveLabel != null) ...[
               SizedBox(height: 8),
               Container(
                 padding: const EdgeInsets.symmetric(
@@ -277,16 +303,9 @@ class _MovedClassCard extends StatelessWidget {
                   color: AppColors.warning.withValues(alpha: 0.12),
                   borderRadius: BorderRadius.circular(8),
                 ),
-                child: Text(
-                  'Przeniesione na: $newDateText${newTimeText == null ? '' : ' $newTimeText'}',
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: AppColors.warning,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w500,
-                  ),
-                ),
+                child: timeOnly
+                    ? FittedBox(fit: BoxFit.scaleDown, child: moveLabel)
+                    : moveLabel,
               ),
             ],
           ],
