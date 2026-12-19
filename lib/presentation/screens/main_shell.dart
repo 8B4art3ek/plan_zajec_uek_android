@@ -136,14 +136,15 @@ class _MainShellState extends ConsumerState<MainShell>
           groups.any((group) => group.isEnabled) &&
           (nextAttempt == null || !DateTime.now().isBefore(nextAttempt)) &&
           !ref.read(isRefreshingProvider)) {
-        ref.read(isRefreshingProvider.notifier).state = true;
+        final refreshing = ref.read(isRefreshingProvider.notifier);
+        refreshing.state = true;
         try {
           await repository.refreshAllGroups();
         } catch (_) {
           // Previously detected changes remain available even when offline.
         } finally {
+          if (refreshing.mounted) refreshing.state = false;
           if (mounted) {
-            ref.read(isRefreshingProvider.notifier).state = false;
             ref.invalidate(todayScheduleProvider);
             ref.invalidate(refreshInfoProvider);
           }
